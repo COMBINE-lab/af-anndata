@@ -139,23 +139,30 @@ fn open(path: &Path) -> AnnData<H5> {
     AnnData::<H5>::open(H5::open(path).unwrap()).unwrap()
 }
 
-fn read_x_f64(adata: &AnnData<H5>) -> ((usize, usize), Vec<(usize, usize, f64)>) {
+struct CsrDump {
+    shape: (usize, usize),
+    triplets: Vec<(usize, usize, f64)>,
+}
+
+fn read_x_f64(adata: &AnnData<H5>) -> CsrDump {
     let ArrayData::CsrMatrix(mat) = adata.x().get().unwrap().unwrap() else {
         panic!("expected CSR matrix in X");
     };
     match mat {
-        DynIndSparseMatrix::I32(DynSparseMatrix::F64(cs)) => (
-            (cs.rows(), cs.cols()),
-            cs.iter()
+        DynIndSparseMatrix::I32(DynSparseMatrix::F64(cs)) => CsrDump {
+            shape: (cs.rows(), cs.cols()),
+            triplets: cs
+                .iter()
                 .map(|(v, (r, c))| (r as usize, c as usize, *v))
                 .collect(),
-        ),
-        DynIndSparseMatrix::I64(DynSparseMatrix::F64(cs)) => (
-            (cs.rows(), cs.cols()),
-            cs.iter()
+        },
+        DynIndSparseMatrix::I64(DynSparseMatrix::F64(cs)) => CsrDump {
+            shape: (cs.rows(), cs.cols()),
+            triplets: cs
+                .iter()
                 .map(|(v, (r, c))| (r as usize, c as usize, *v))
                 .collect(),
-        ),
+        },
         other => panic!("unexpected sparse matrix variant in X: {other:?}"),
     }
 }
@@ -227,16 +234,16 @@ fn sort_index_keeps_the_names_with_their_ids() {
 fn x_has_the_mtx_values_and_obs_has_the_samples() {
     let out = convert("multiplex_values", false, false);
     let adata = open(&out);
-    let ((nrows, ncols), triplets) = read_x_f64(&adata);
-    assert_eq!((nrows, ncols), (NCELLS, GENES.len()));
+    let x = read_x_f64(&adata);
+    assert_eq!(x.shape, (NCELLS, GENES.len()));
     let mut want = vec![vec![0.0; GENES.len()]; NCELLS];
     for (i, j, v) in entries(GENES.len()) {
         want[i][j] += v;
     }
-    for &(i, j, v) in &triplets {
+    for &(i, j, v) in &x.triplets {
         assert_eq!(v, want[i][j], "X[{i}, {j}]");
     }
-    let x_sum: f64 = triplets.iter().map(|e| e.2).sum();
+    let x_sum: f64 = x.triplets.iter().map(|e| e.2).sum();
     let want_sum: f64 = entries(GENES.len()).iter().map(|e| e.2).sum();
     assert_eq!(x_sum, want_sum);
 
@@ -264,9 +271,9 @@ fn usa_mode_var_has_one_row_per_gene_with_names() {
     check_var(&out);
 
     let ncols = 3 * GENES.len();
-    let ((nrows, x_ncols), triplets) = read_x_f64(&adata);
-    assert_eq!((nrows, x_ncols), (NCELLS, GENES.len()));
-    let x_sum: f64 = triplets.iter().map(|e| e.2).sum();
+    let x = read_x_f64(&adata);
+    assert_eq!(x.shape, (NCELLS, GENES.len()));
+    let x_sum: f64 = x.triplets.iter().map(|e| e.2).sum();
     let want_sum: f64 = entries(ncols).iter().map(|e| e.2).sum();
     assert_eq!(x_sum, want_sum, "X is the sum of the S, U and A blocks");
 }
