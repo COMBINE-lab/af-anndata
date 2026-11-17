@@ -44,3 +44,8 @@ polars = { version = "0.55.2", default-features = false, features = ["polars-io"
 polars-io = { version = "0.55.2", default-features = false, features = ["csv"] }
 serde_json = "1.0.140"
 tracing = "0.1.41"
+
+[dev-dependencies]
+# Tests read the HDF5 filters of the written file. Pinned to the version that
+# anndata-hdf5 already uses (see Cargo.lock), so it adds no new package.
+hdf5-metno = "=0.15.4"

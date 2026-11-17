@@ -43,6 +43,9 @@
 //! [simpleaf]: https://github.com/COMBINE-lab/simpleaf
 //! [AnnData]: https://anndata.readthedocs.io/en/stable/
 
+use anndata::backend::{
+    get_default_write_config, set_default_write_config, Compression, WriteConfig,
+};
 use anndata::data::array::dataframe::DataFrameIndex;
 use anndata::data::array::{DynIndSparseMatrix, DynSparseMatrix};
 use anndata::{reader::MMReader, s, AnnData, AnnDataOp, ArrayData, ArrayElemOp};
@@ -360,13 +363,41 @@ pub fn convert_csr_to_anndata<P: AsRef<Path>>(root_path: P, output_path: P) -> a
     convert_csr_to_anndata_with_opts(root_path, output_path, ConvertOpts::default())
 }
 
+/// The compression of all arrays in the output file: gzip (HDF5 deflate filter)
+/// level 4. Every HDF5 library has deflate. The anndata-rs default is Blosc
+/// (HDF5 filter 32001) for numeric arrays, and h5py, anndata and R cannot read
+/// Blosc without an extra plugin (for example `hdf5plugin` in Python).
+const H5AD_COMPRESSION: Compression = Compression::Gzip(4);
+
+/// Runs `f` with the thread-local anndata-rs write config set to
+/// [`H5AD_COMPRESSION`], restoring the caller's config on return or unwind.
+fn with_gzip_write_config<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(WriteConfig);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_default_write_config(self.0.clone());
+        }
+    }
+    let caller_config = get_default_write_config();
+    let _restore = Restore(caller_config.clone());
+    set_default_write_config(WriteConfig {
+        compression: Some(H5AD_COMPRESSION),
+        ..caller_config
+    });
+    f()
+}
+
 /// Convert an `af_quant` directory to an HDF5-backed AnnData file.
+///
+/// All arrays are written with gzip level 4. The anndata-rs write
+/// config is thread-local; this function sets it for the calling thread and
+/// puts back the previous config before it returns.
 pub fn convert_csr_to_anndata_with_opts<P: AsRef<Path>>(
     root_path: P,
     output_path: P,
     opts: ConvertOpts,
 ) -> anyhow::Result<()> {
-    write_anndata(root_path.as_ref(), output_path.as_ref(), opts, None)
+    with_gzip_write_config(|| write_anndata(root_path.as_ref(), output_path.as_ref(), opts, None))
 }
 
 /// The file name of the 10x probe-set CSV in an `af_quant` directory.
@@ -385,6 +416,10 @@ pub const PROBE_SET_FILE: &str = "probe_set.csv";
 ///
 /// The CSV is `probe_set`, or else `<root_path>/probe_set.csv`. It is an error
 /// if neither exists, or if a matrix probe is not in the CSV.
+///
+/// All arrays are written with gzip level 4. The anndata-rs write
+/// config is thread-local; this function sets it for the calling thread and
+/// puts back the previous config before it returns.
 pub fn convert_probe_csr_to_anndata<P: AsRef<Path>>(
     root_path: P,
     output_path: P,
@@ -393,7 +428,9 @@ pub fn convert_probe_csr_to_anndata<P: AsRef<Path>>(
 ) -> anyhow::Result<()> {
     let root_path = root_path.as_ref();
     let probe_set = find_probe_set(root_path, probe_set)?;
-    write_anndata(root_path, output_path.as_ref(), opts, Some(&probe_set))
+    with_gzip_write_config(|| {
+        write_anndata(root_path, output_path.as_ref(), opts, Some(&probe_set))
+    })
 }
 
 /// Returns the probe-set CSV: `given`, or else `<root_path>/probe_set.csv`.
