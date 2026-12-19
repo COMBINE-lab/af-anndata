@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [conventional commits](https://www.conventionalcommits.org); entries are
 generated from commit messages by [git-cliff](https://git-cliff.org).
 
+## [convert-af-v0.5.0](https://github.com/COMBINE-lab/af-anndata/compare/convert-af-v0.4.1...convert-af-v0.5.0) (2026-12-19)
+
+
+### Features
+
+* Add `--probe` and `--probe-ref` CLI options for writing probe-level h5ad files ([4a524ed](https://github.com/COMBINE-lab/af-anndata/commit/4a524ed))
+* Built on `af-anndata` 0.6.0 (`anndata` 0.9.0, `polars` 0.55.2, gzip level 4 HDF5 output, and parallel two-pass MatrixMarket reader)
+
 ## [af-anndata-v0.6.0](https://github.com/COMBINE-lab/af-anndata/compare/af-anndata-v0.5.1...af-anndata-v0.6.0) (2026-12-19)
 
 
