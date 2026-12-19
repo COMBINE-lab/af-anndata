@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [conventional commits](https://www.conventionalcommits.org); entries are
 generated from commit messages by [git-cliff](https://git-cliff.org).
 
+## [af-anndata-v0.6.0](https://github.com/COMBINE-lab/af-anndata/compare/af-anndata-v0.5.1...af-anndata-v0.6.0) (2026-12-19)
+
+
+### Breaking Changes
+
+* Update to `anndata` 0.9.0, `anndata-hdf5` 0.6.0, `sprs` 0.11, and `polars` 0.55.2 ([73575a9](https://github.com/COMBINE-lab/af-anndata/commit/73575a9))
+* Rename `var` columns to `gene_ids` and `gene_names`, matching `pyroe` ([da6af49](https://github.com/COMBINE-lab/af-anndata/commit/da6af49))
+* Probe `var` exposes the 10x probe-set CSV columns directly ([690de32](https://github.com/COMBINE-lab/af-anndata/commit/690de32))
+
+### Features
+
+* Write a probe-level h5ad from `probe_quants_mat.*` and the 10x probe-set CSV ([4a40392](https://github.com/COMBINE-lab/af-anndata/commit/4a40392))
+* Add `--probe` and `--probe-ref` CLI options to `convert-af` ([4a524ed](https://github.com/COMBINE-lab/af-anndata/commit/4a524ed))
+
+### Bug Fixes
+
+* Join `gene_id_to_name.tsv` onto matrix columns instead of panicking on extra IDs ([4bf4cca](https://github.com/COMBINE-lab/af-anndata/commit/4bf4cca))
+* Write h5ad arrays with gzip (deflate) level 4 instead of Blosc so plain `h5py`, `anndata`, and R can read them without `hdf5plugin` ([29fe4e9](https://github.com/COMBINE-lab/af-anndata/commit/29fe4e9))
+
+### Performance
+
+* Read MatrixMarket files into `X` with ~12 B per entry via a two-pass reader ([39a8a0f](https://github.com/COMBINE-lab/af-anndata/commit/39a8a0f))
+* Parallelize plain MatrixMarket reading across byte ranges ([4c16787](https://github.com/COMBINE-lab/af-anndata/commit/4c16787))
+* Remove unused Polars JSON support ([c2f34a2](https://github.com/COMBINE-lab/af-anndata/commit/c2f34a2))
+
+### Build & CI
+
+* Add tag-triggered crates.io publish workflow for `af-anndata` and `convert-af`
+
 ## [af-anndata-v0.5.1](https://github.com/COMBINE-lab/af-anndata/compare/af-anndata-v0.5.0...af-anndata-v0.5.1) (2026-08-10)
 
 
