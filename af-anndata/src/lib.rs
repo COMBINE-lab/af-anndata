@@ -30,17 +30,17 @@
 //!
 //! # Dependency version coupling
 //!
-//! `anndata` does not re-export `polars` or `nalgebra-sparse`, yet both cross its
-//! API boundary. This crate must declare exactly the versions `anndata` requires;
-//! anything else resolves two copies and fails with `cannot add
-//! &CsrMatrix<i32> to CsrMatrix<i32>`, where both types look identical. See the
-//! note in `Cargo.toml` and the README.
+//! `anndata` does not re-export `polars` or `sprs`, yet both cross its API
+//! boundary. This crate must declare exactly the versions `anndata` requires;
+//! anything else resolves two nominally-distinct copies. See the note in
+//! `Cargo.toml` and the README.
 //!
 //! [alevin-fry]: https://github.com/COMBINE-lab/alevin-fry
 //! [simpleaf]: https://github.com/COMBINE-lab/simpleaf
 //! [AnnData]: https://anndata.readthedocs.io/en/stable/
 
 use anndata::data::array::dataframe::DataFrameIndex;
+use anndata::data::array::{DynIndSparseMatrix, DynSparseMatrix};
 use anndata::{reader::MMReader, s, AnnData, AnnDataOp, ArrayData, ArrayElemOp};
 use anndata_hdf5::H5;
 use anyhow::{bail, Context};
@@ -54,172 +54,154 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{error, info, trace, warn};
 
-/// Tags the actual type of matrix that has
-/// been populated in a `CSRMatPaack`
-enum PopulatedMatType {
-    I32,
-    I64,
-    F32,
-    F64,
+macro_rules! add_dyn_sparse_values {
+    ($a:expr, $b:expr) => {
+        match ($a, $b) {
+            (DynSparseMatrix::I32(lhs), DynSparseMatrix::I32(rhs)) => {
+                anyhow::Ok(DynSparseMatrix::I32(lhs + rhs))
+            }
+            (DynSparseMatrix::I64(lhs), DynSparseMatrix::I64(rhs)) => {
+                anyhow::Ok(DynSparseMatrix::I64(lhs + rhs))
+            }
+            (DynSparseMatrix::U32(lhs), DynSparseMatrix::U32(rhs)) => {
+                anyhow::Ok(DynSparseMatrix::U32(lhs + rhs))
+            }
+            (DynSparseMatrix::U64(lhs), DynSparseMatrix::U64(rhs)) => {
+                anyhow::Ok(DynSparseMatrix::U64(lhs + rhs))
+            }
+            (DynSparseMatrix::F32(lhs), DynSparseMatrix::F32(rhs)) => {
+                anyhow::Ok(DynSparseMatrix::F32(lhs + rhs))
+            }
+            (DynSparseMatrix::F64(lhs), DynSparseMatrix::F64(rhs)) => {
+                anyhow::Ok(DynSparseMatrix::F64(lhs + rhs))
+            }
+            (DynSparseMatrix::I8(_), _) | (_, DynSparseMatrix::I8(_)) => {
+                bail!("I8 matrix type is not supported")
+            }
+            (DynSparseMatrix::I16(_), _) | (_, DynSparseMatrix::I16(_)) => {
+                bail!("I16 matrix type is not supported")
+            }
+            (DynSparseMatrix::U8(_), _) | (_, DynSparseMatrix::U8(_)) => {
+                bail!("U8 matrix type is not supported")
+            }
+            (DynSparseMatrix::U16(_), _) | (_, DynSparseMatrix::U16(_)) => {
+                bail!("U16 matrix type is not supported")
+            }
+            (DynSparseMatrix::Bool(_), _) | (_, DynSparseMatrix::Bool(_)) => {
+                bail!("Bool matrix type is not supported")
+            }
+            (DynSparseMatrix::String(_), _) | (_, DynSparseMatrix::String(_)) => {
+                bail!("String matrix type is not supported")
+            }
+            _ => bail!("mismatched sparse matrix value types across USA layers"),
+        }
+    };
 }
 
-/// Holds the different representable types of
-/// matrices. It is expected that only
-/// one of these should be populated.
-struct CSRMatPack {
-    pub mat_i32: nalgebra_sparse::CsrMatrix<i32>,
-    pub mat_i64: nalgebra_sparse::CsrMatrix<i64>,
-    pub mat_f32: nalgebra_sparse::CsrMatrix<f32>,
-    pub mat_f64: nalgebra_sparse::CsrMatrix<f64>,
-}
-
-impl CSRMatPack {
-    /// Create a new CSRMatPack with empty matrices for all supported types
-    pub fn new(nr: usize, ngenes: usize) -> Self {
-        Self {
-            mat_i32: nalgebra_sparse::CsrMatrix::<i32>::zeros(nr, ngenes),
-            mat_i64: nalgebra_sparse::CsrMatrix::<i64>::zeros(nr, ngenes),
-            mat_f32: nalgebra_sparse::CsrMatrix::<f32>::zeros(nr, ngenes),
-            mat_f64: nalgebra_sparse::CsrMatrix::<f64>::zeros(nr, ngenes),
-        }
+fn validate_sparse_value_type(mat: &DynIndSparseMatrix) -> anyhow::Result<()> {
+    macro_rules! check_val {
+        ($m:expr) => {
+            match $m {
+                DynSparseMatrix::I32(_)
+                | DynSparseMatrix::I64(_)
+                | DynSparseMatrix::U32(_)
+                | DynSparseMatrix::U64(_)
+                | DynSparseMatrix::F32(_)
+                | DynSparseMatrix::F64(_) => Ok(()),
+                DynSparseMatrix::I8(_) => bail!("I8 matrix type is not supported"),
+                DynSparseMatrix::I16(_) => bail!("I16 matrix type is not supported"),
+                DynSparseMatrix::U8(_) => bail!("U8 matrix type is not supported"),
+                DynSparseMatrix::U16(_) => bail!("U16 matrix type is not supported"),
+                DynSparseMatrix::Bool(_) => bail!("Bool matrix type is not supported"),
+                DynSparseMatrix::String(_) => bail!("String matrix type is not supported"),
+            }
+        };
     }
-
-    pub fn ncells(&self) -> usize {
-        self.mat_f64.nrows()
-    }
-
-    pub fn ngenes(&self) -> usize {
-        self.mat_f64.ncols()
-    }
-
-    /// Returns a `PopulatedMatType` enum specifying the type of matrix in this
-    /// pack that is populated.  If more than one type is populated, it returns
-    /// an error.
-    pub fn populated_type(&self) -> anyhow::Result<Option<PopulatedMatType>> {
-        let mut t: Option<PopulatedMatType> = None;
-        let mut nset = 0_usize;
-        if self.mat_i32.nnz() > 0 {
-            nset += 1;
-            t = Some(PopulatedMatType::I32);
-        } else if self.mat_i64.nnz() > 0 {
-            nset += 1;
-            t = Some(PopulatedMatType::I64);
-        } else if self.mat_f32.nnz() > 0 {
-            nset += 1;
-            t = Some(PopulatedMatType::F32);
-        } else if self.mat_f64.nnz() > 0 {
-            nset += 1;
-            t = Some(PopulatedMatType::F64);
-        }
-        if nset > 1 {
-            bail!("The CSRMatPack has > 1 set matrix type. This should not happen");
-        }
-        if t.is_some() {
-            Ok(t)
-        } else {
-            Ok(None)
-        }
+    match mat {
+        DynIndSparseMatrix::I16(m) => check_val!(m),
+        DynIndSparseMatrix::I32(m) => check_val!(m),
+        DynIndSparseMatrix::I64(m) => check_val!(m),
+        DynIndSparseMatrix::U16(m) => check_val!(m),
+        DynIndSparseMatrix::U32(m) => check_val!(m),
+        DynIndSparseMatrix::U64(m) => check_val!(m),
     }
 }
 
-/// accumulates the content of `slice` into the apropriately typed member of `csr_accum` and
-/// returns `OK(CSRMatPack)` with the accumulated result in the appropriately typed member upon
-/// success. If an unsupported matrix type is provided in the `slice`, an error is raised.
-fn accumulate_layer(slice: &ArrayData, mut csr_accum: CSRMatPack) -> anyhow::Result<CSRMatPack> {
+fn add_dyn_ind_sparse(
+    lhs: &DynIndSparseMatrix,
+    rhs: &DynIndSparseMatrix,
+) -> anyhow::Result<DynIndSparseMatrix> {
+    match (lhs, rhs) {
+        (DynIndSparseMatrix::I16(a), DynIndSparseMatrix::I16(b)) => {
+            Ok(DynIndSparseMatrix::I16(add_dyn_sparse_values!(a, b)?))
+        }
+        (DynIndSparseMatrix::I32(a), DynIndSparseMatrix::I32(b)) => {
+            Ok(DynIndSparseMatrix::I32(add_dyn_sparse_values!(a, b)?))
+        }
+        (DynIndSparseMatrix::I64(a), DynIndSparseMatrix::I64(b)) => {
+            Ok(DynIndSparseMatrix::I64(add_dyn_sparse_values!(a, b)?))
+        }
+        (DynIndSparseMatrix::U16(a), DynIndSparseMatrix::U16(b)) => {
+            Ok(DynIndSparseMatrix::U16(add_dyn_sparse_values!(a, b)?))
+        }
+        (DynIndSparseMatrix::U32(a), DynIndSparseMatrix::U32(b)) => {
+            Ok(DynIndSparseMatrix::U32(add_dyn_sparse_values!(a, b)?))
+        }
+        (DynIndSparseMatrix::U64(a), DynIndSparseMatrix::U64(b)) => {
+            Ok(DynIndSparseMatrix::U64(add_dyn_sparse_values!(a, b)?))
+        }
+        _ => bail!("mismatched sparse matrix index types across USA layers"),
+    }
+}
+
+/// Accumulates the content of `slice` into `csr_accum` and returns the updated
+/// sparse matrix sum. Preserves both the value dtype and sparse index type.
+fn accumulate_layer(
+    slice: &ArrayData,
+    csr_accum: Option<DynIndSparseMatrix>,
+) -> anyhow::Result<Option<DynIndSparseMatrix>> {
     match slice {
-        anndata::data::array::ArrayData::CsrMatrix(a) => {
+        ArrayData::CsrMatrix(mat) => {
             trace!("confirmed ArrayData slice is in CSR format");
-            match a {
-                anndata::data::array::DynCsrMatrix::I8(_l) => {
-                    bail!("I8 matrix type is not supported")
-                }
-                anndata::data::array::DynCsrMatrix::I16(_l) => {
-                    bail!("I16 matrix type is not supported")
-                }
-                anndata::data::array::DynCsrMatrix::I32(l) => {
-                    csr_accum.mat_i32 = csr_accum.mat_i32 + l;
-                }
-                anndata::data::array::DynCsrMatrix::I64(l) => {
-                    csr_accum.mat_i64 = csr_accum.mat_i64 + l;
-                }
-                anndata::data::array::DynCsrMatrix::U8(_l) => {
-                    bail!("U8 matrix type is not supported")
-                }
-                anndata::data::array::DynCsrMatrix::U16(_l) => {
-                    bail!("U16 matrix type is not supported")
-                }
-                anndata::data::array::DynCsrMatrix::U32(_l) => {
-                    bail!(
-                        "Addition is not supported for U32 CSR matrices because they do not satisfy NEG<Output=T>; storing result in an i64"
-                    );
-                }
-                anndata::data::array::DynCsrMatrix::U64(_l) => {
-                    bail!(
-                        "Addition is not supported for U32 CSR matrices because they do not satisfy NEG<Output=T>; storing result in an i64"
-                    );
-                }
-                anndata::data::array::DynCsrMatrix::F32(l) => {
-                    csr_accum.mat_f32 = csr_accum.mat_f32 + l;
-                }
-                anndata::data::array::DynCsrMatrix::F64(l) => {
-                    csr_accum.mat_f64 = csr_accum.mat_f64 + l;
-                }
-                anndata::data::array::DynCsrMatrix::Bool(_l) => {
-                    bail!("Bool matrix type is not supported")
-                }
-                anndata::data::array::DynCsrMatrix::String(_l) => {
-                    bail!("String matrix type is not supported")
-                }
-            };
+            validate_sparse_value_type(mat)?;
+            match csr_accum {
+                None => Ok(Some(mat.clone())),
+                Some(prev) => Ok(Some(add_dyn_ind_sparse(&prev, mat)?)),
+            }
         }
-        _ => warn!("expected underlying CSR matrix; cannot populate X layer with sum counts!"),
+        _ => {
+            warn!("expected underlying CSR matrix; cannot populate X layer with sum counts!");
+            Ok(csr_accum)
+        }
     }
-    Ok(csr_accum)
 }
 
 /// Sets the X layer of the `AnnData` object, as well as the `n_obs` and `n_vars` values.
-/// Any existing X layer will be deleted.  The contents of the new `X` layer will depend on
-/// which matrix type in the `csr_in` `CSRMatPack` is populated.
-fn set_x_layer<B: anndata::Backend>(b: &mut AnnData<B>, csr_in: CSRMatPack) -> anyhow::Result<()> {
+/// Any existing X layer will be deleted.
+fn set_x_layer<B: anndata::Backend>(
+    b: &mut AnnData<B>,
+    ncells: usize,
+    ngenes: usize,
+    csr_in: Option<DynIndSparseMatrix>,
+) -> anyhow::Result<()> {
     // get rid of the old X
     b.del_x().context("unable to delete X")?;
     b.del_obs()?;
-    b.set_n_obs(csr_in.ncells())
-        .context("unable to set n_obs")?;
+    b.set_n_obs(ncells).context("unable to set n_obs")?;
     //b.del_var()?;
-    b.set_n_vars(csr_in.ngenes())
-        .context("unable to set n_vars")?;
+    b.set_n_vars(ngenes).context("unable to set n_vars")?;
     // set the new X
-    match csr_in
-        .populated_type()
-        .context("error getting populated type of the X matrix")?
-    {
-        Some(PopulatedMatType::I32) => {
-            let csr_mat = anndata::data::array::DynCsrMatrix::I32(csr_in.mat_i32);
-            b.set_x(csr_mat).context("unable to set all 0s X")?;
-        }
-        Some(PopulatedMatType::I64) => {
-            let csr_mat = anndata::data::array::DynCsrMatrix::I64(csr_in.mat_i64);
-            b.set_x(csr_mat).context("unable to set all 0s X")?;
-        }
-        Some(PopulatedMatType::F32) => {
-            let csr_mat = anndata::data::array::DynCsrMatrix::F32(csr_in.mat_f32);
-            b.set_x(csr_mat).context("unable to set all 0s X")?;
-        }
-        Some(PopulatedMatType::F64) => {
-            let csr_mat = anndata::data::array::DynCsrMatrix::F64(csr_in.mat_f64);
-            b.set_x(csr_mat).context("unable to set all 0s X")?;
-        }
+    let mat = match csr_in {
+        Some(m) => m,
         None => {
             warn!(
                 "None of the underlying matrices for the layers had counts; setting the output to the trivial empty matrix (of type f64)"
             );
-            let csr_mat = anndata::data::array::DynCsrMatrix::F64(
-                nalgebra_sparse::CsrMatrix::<f64>::zeros(csr_in.ncells(), csr_in.ngenes()),
-            );
-            b.set_x(csr_mat).context("unable to set all 0s X")?;
+            let zero_mat = sprs::CsMatI::<f64, i32, u64>::zero((ncells, ngenes));
+            DynIndSparseMatrix::I32(DynSparseMatrix::F64(zero_mat))
         }
-    }
+    };
+    b.set_x(mat).context("unable to set X")?;
     Ok(())
 }
 
@@ -238,13 +220,13 @@ fn separate_usa_layers<B: anndata::Backend>(
     // 1/3 of the number of features
     let ngenes = nc / 3;
 
-    let mut csr_zero = CSRMatPack::new(nr, ngenes);
+    let mut csr_sum: Option<DynIndSparseMatrix> = None;
 
     // Get the unspliced, spliced and ambiguous slices
     let vars = col_df;
 
     let slice1: ArrayData = b.get_x().slice(s![.., 0..ngenes])?.unwrap();
-    csr_zero = accumulate_layer(&slice1, csr_zero)?;
+    csr_sum = accumulate_layer(&slice1, csr_sum)?;
 
     let var1 = vars.slice(0_i64, ngenes);
     info!("getting slice took {:#?}", sw.elapsed());
@@ -252,20 +234,20 @@ fn separate_usa_layers<B: anndata::Backend>(
     sw.start()?;
 
     let slice2: ArrayData = b.get_x().slice(s![.., ngenes..2 * ngenes])?.unwrap();
-    csr_zero = accumulate_layer(&slice2, csr_zero)?;
+    csr_sum = accumulate_layer(&slice2, csr_sum)?;
     //let var2 = vars.slice(ngenes as i64, ngenes);
     info!("getting slice took {:#?}", sw.elapsed());
     sw.reset();
     sw.start()?;
 
     let slice3: ArrayData = b.get_x().slice(s![.., 2 * ngenes..3 * ngenes])?.unwrap();
-    csr_zero = accumulate_layer(&slice3, csr_zero)?;
+    csr_sum = accumulate_layer(&slice3, csr_sum)?;
     //let var3 = vars.slice(2_i64 * ngenes as i64, ngenes);
     info!("getting slice took {:#?}", sw.elapsed());
     sw.reset();
     sw.start()?;
 
-    set_x_layer(b, csr_zero)?;
+    set_x_layer(b, nr, ngenes, csr_sum)?;
 
     // populate with the gene id and gene symbol if we have it
     // otherwise just set the gene name
@@ -835,7 +817,9 @@ fn sort_by_index<B: anndata::Backend>(
 
 #[cfg(test)]
 mod tests {
-    use super::{argsort, parse_multiplex_barcodes};
+    use super::{argsort, convert_csr_to_anndata_with_opts, parse_multiplex_barcodes, ConvertOpts};
+    use anndata::{AnnData, AnnDataOp, ArrayData, ArrayElemOp, AxisArraysOp, Backend};
+    use anndata_hdf5::H5;
 
     #[test]
     fn argsort_orders_by_key_not_position() {
@@ -865,5 +849,102 @@ mod tests {
             parse_multiplex_barcodes(&obs).expect("should parse multiplex barcodes");
         assert_eq!(sample_names, vec!["sample_one", "sample_two"]);
         assert_eq!(cell_barcodes, vec!["AAACCTGAGT", "TTGGAACCGA"]);
+    }
+
+    #[test]
+    fn usa_mode_round_trip_sums_layers_and_sorts_axes() -> anyhow::Result<()> {
+        let unique = format!(
+            "af_anndata_usa_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let alevin = root.join("alevin");
+        std::fs::create_dir_all(&alevin)?;
+
+        // 2 cells (unsorted: TTT, AAA) x 2 genes (unsorted: G2, G1) x 3 USA layers = 6 cols.
+        // Cell 0 (TTT): G2: S=1, U=2, A=3 -> sum 6; G1: S=4, U=0, A=1 -> sum 5
+        // Cell 1 (AAA): G2: S=0, U=5, A=0 -> sum 5; G1: S=2, U=3, A=4 -> sum 9
+        std::fs::write(
+            alevin.join("quants_mat.mtx"),
+            "%%MatrixMarket matrix coordinate real general\n\
+             2 6 8\n\
+             1 1 1.0\n\
+             1 3 2.0\n\
+             1 5 3.0\n\
+             1 2 4.0\n\
+             1 6 1.0\n\
+             2 3 5.0\n\
+             2 2 2.0\n\
+             2 4 3.0\n",
+        )?;
+        std::fs::write(
+            alevin.join("quants_mat_cols.txt"),
+            "G2\nG1\nG2-U\nG1-U\nG2-A\nG1-A\n",
+        )?;
+        std::fs::write(alevin.join("quants_mat_rows.txt"), "TTT\nAAA\n")?;
+        std::fs::write(root.join("gene_id_to_name.tsv"), "G1\tSYM1\nG2\tSYM2\n")?;
+        std::fs::write(
+            root.join("featureDump.txt"),
+            "CB\tCorrectedReads\tMappedReads\tDeduplicatedReads\tMappingRate\tDedupRate\tMeanByMax\tNumGenesExpressed\tNumGenesOverMean\n\
+             TTT\t10\t10\t11.0\t1.0\t1.0\t0.5\t2\t1\n\
+             AAA\t10\t10\t10.0\t1.0\t1.0\t0.5\t2\t1\n",
+        )?;
+        std::fs::write(root.join("quant.json"), r#"{"usa_mode": true}"#)?;
+        std::fs::write(root.join("collate.json"), r#"{"multi_barcode": false}"#)?;
+        std::fs::write(root.join("generate_permit_list.json"), r#"{}"#)?;
+
+        let out_h5ad = root.join("out.h5ad");
+        convert_csr_to_anndata_with_opts(&root, &out_h5ad, ConvertOpts { sort_index: true })?;
+
+        let ad = AnnData::<H5>::open(H5::open(&out_h5ad)?)?;
+        assert_eq!(ad.n_obs(), 2);
+        assert_eq!(ad.n_vars(), 2);
+        assert_eq!(ad.obs_names().into_vec(), vec!["AAA", "TTT"]);
+        assert_eq!(ad.var_names().into_vec(), vec!["G1", "G2"]);
+
+        let x_data: ArrayData = ad.x().get()?.expect("X should exist");
+        let ArrayData::CsrMatrix(x_mat) = x_data else {
+            anyhow::bail!("expected CSR matrix in X");
+        };
+        let to_dense = |m: &anndata::data::array::DynIndSparseMatrix| -> Vec<Vec<f64>> {
+            match m {
+                anndata::data::array::DynIndSparseMatrix::I32(
+                    anndata::data::array::DynSparseMatrix::F64(cs),
+                ) => {
+                    let mut dense = vec![vec![0.0; cs.cols()]; cs.rows()];
+                    for (val, (r, c)) in cs.iter() {
+                        dense[r as usize][c as usize] = *val;
+                    }
+                    dense
+                }
+                anndata::data::array::DynIndSparseMatrix::I64(
+                    anndata::data::array::DynSparseMatrix::F64(cs),
+                ) => {
+                    let mut dense = vec![vec![0.0; cs.cols()]; cs.rows()];
+                    for (val, (r, c)) in cs.iter() {
+                        dense[r as usize][c as usize] = *val;
+                    }
+                    dense
+                }
+                other => panic!("unexpected sparse matrix variant: {other:?}"),
+            }
+        };
+
+        // Sorted order: row 0 = AAA, row 1 = TTT; col 0 = G1, col 1 = G2
+        // AAA: G1 = 2+3+0 = 5, G2 = 0+5+0 = 5
+        // TTT: G1 = 4+0+1 = 5, G2 = 1+2+3 = 6
+        assert_eq!(to_dense(&x_mat), vec![vec![5.0, 5.0], vec![5.0, 6.0]]);
+
+        let layers = ad.layers();
+        assert!(layers.get_item::<ArrayData>("spliced")?.is_some());
+        assert!(layers.get_item::<ArrayData>("unspliced")?.is_some());
+        assert!(layers.get_item::<ArrayData>("ambiguous")?.is_some());
+
+        drop(ad);
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 }

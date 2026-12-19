@@ -58,24 +58,15 @@ permutation: `X`, every layer, and the `obs`/`var` annotations move together.
 
 ## Keeping the dependency versions aligned
 
-`anndata` does **not** re-export `polars` or `nalgebra-sparse`, but both cross its
-API boundary — `DataFrame`s go into `set_obs`/`set_var`, and `CsrMatrix` comes out
-of `DynCsrMatrix`. This crate must therefore declare *exactly* the versions
-`anndata` itself requires, currently `polars 0.53` and `nalgebra-sparse 0.11`.
+`anndata` does **not** re-export `polars` or `sprs`, but both cross its API
+boundary — `DataFrame`s go into `set_obs`/`set_var`, and `sprs::CsMatI` comes
+out of `DynSparseMatrix`. This crate must therefore declare *exactly* the
+versions `anndata` itself requires, currently `polars 0.55.2` and `sprs 0.11`.
 
 Upgrading either past what `anndata` wants resolves two copies of the crate and
-fails with the memorable ``cannot add &CsrMatrix<i32> to CsrMatrix<i32>``, where
-the two types are nominally identical (this was [#2]). CI builds without a
-lockfile specifically to catch it. If that job fails, realign the pins — do not
-relax them.
-
-### A known upstream landmine
-
-`hdf5-metno-src` 0.10.3 vendors HDF5 2.2.0, but `hdf5-metno-sys` 0.11.3's build
-script only accepts HDF5 minor versions `{0,1,8,10,12,14}` and panics with
-`Invalid H5_VERSION: "2.2.0"`. The committed `Cargo.lock` therefore holds
-`hdf5-metno-src` at 0.10.2. This only bites builds that compile HDF5 from source;
-if you have a system HDF5, `hdf5-metno-sys` links it and never gets there.
+fails with nominally-identical type mismatches (this was [#2]). CI builds
+without a lockfile specifically to catch it. If that job fails, realign the
+pins — do not relax them.
 
 ## Related projects
 

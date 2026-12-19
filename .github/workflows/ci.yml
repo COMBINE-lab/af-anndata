@@ -66,7 +66,7 @@ jobs:
   # older ones, so the same nominal type resolved to two different crates. The
   # committed lockfile hid it, which is exactly why it has to be tested without.
   #
-  # If this job fails, do NOT relax the pins -- realign nalgebra-sparse and
+  # If this job fails, do NOT relax the pins -- realign sprs and
   # polars with whatever `anndata` currently requires.
   build_unlocked:
     if: "!contains(github.event.head_commit.message, 'skip ci')"
@@ -86,10 +86,10 @@ jobs:
         run: cargo build --workspace --verbose
 
       # The bug above is only possible when a crate appears twice in the graph.
-      - name: Assert no duplicate polars or nalgebra-sparse
+      - name: Assert no duplicate polars or sprs
         shell: bash
         run: |
-          for c in polars nalgebra-sparse ndarray; do
+          for c in polars sprs ndarray; do
             n=$(grep -c "^name = \"$c\"$" Cargo.lock || true)
             echo "$c: $n copy/copies"
             if [ "$n" -gt 1 ]; then
