@@ -17,8 +17,8 @@ name = "af_anndata"
 path = "src/lib.rs"
 
 [dependencies]
-anndata = "0.7.0"
-anndata-hdf5 = "0.5.3"
+anndata = "0.9.0"
+anndata-hdf5 = "0.6.0"
 anyhow = "1.0.98"
 libsw = "3.5.0"
 # af-anndata does not compress or decompress anything itself; this dependency
@@ -31,37 +31,16 @@ libsw = "3.5.0"
 # nothing to do with which backend flate2 uses. It cannot be removed from here.
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 
-# NOTE: `nalgebra-sparse` and `polars` must match the versions `anndata` itself
-# depends on, *exactly*. `CsrMatrix` and `DataFrame` cross the anndata API
-# boundary and anndata does not re-export either crate, so any skew resolves to
-# two nominally-distinct types and fails with "expected CsrMatrix, found
-# CsrMatrix" (see COMBINE-lab/af-anndata#2). anndata 0.7.0 requires
-# nalgebra-sparse ^0.11 and polars ^0.53 -- do not "upgrade" these past that.
-nalgebra-sparse = { version = "0.11", features = ["io"] }
+# NOTE: `sprs` and `polars` must match the versions `anndata` itself depends
+# on, *exactly*. `CsMatI` and `DataFrame` cross the anndata API boundary and
+# anndata does not re-export either crate, so any skew resolves to two
+# nominally-distinct types (see COMBINE-lab/af-anndata#2). anndata 0.9.0
+# requires sprs ^0.11.4 and polars ^0.55.2.
+sprs = "0.11.4"
 # This crate only reads the Matrix Market metadata TSV through Polars. In
 # particular, its JSON handling is serde_json-based and does not require the
 # sizeable `polars-io/json` implementation.
-polars = { version = "0.53", default-features = false, features = ["polars-io"] }
-polars-io = { version = "0.53", default-features = false, features = ["csv"] }
-# Not used in our code -- declared solely to hold a transitive dependency at a
-# version that builds. `anndata-hdf5` enables hdf5-metno-sys's `static` feature
-# unconditionally, so HDF5 is always compiled from the sources this crate
-# vendors; there is no configuration in which pinning it costs an extra build.
-#
-# hdf5-metno-src 0.10.3 vendors HDF5 2.2.0, and two separate upstream bugs make
-# that unusable here:
-#   1. hdf5-metno-sys 0.11.3's build script only accepts HDF5 minor versions
-#      {0,1,8,10,12,14}, so it panics with `Invalid H5_VERSION: "2.2.0"`.
-#      Fixed in hdf5-metno-sys 0.12.2, which we cannot reach: anndata-hdf5
-#      0.5.3 requires hdf5-metno-sys ^0.11 *and* hdf5-metno ^0.12.3, while any
-#      hdf5-metno >= 0.12.6 wants hdf5-metno-sys ^0.12. Since that crate sets
-#      `links = "hdf5"`, cargo refuses the two copies outright.
-#   2. Even with anndata-hdf5 patched to hdf5-metno 0.14 + sys 0.12.1 (which
-#      resolves), the static build still fails on RHEL-family hosts: HDF5 2.x
-#      installs to `<root>/lib64`, but the build script hardcodes `<root>/lib`,
-#      giving `could not find native static library hdf5`.
-# 0.10.2 vendors HDF5 1.x, installs to `lib/`, and passes the version check.
-# Revisit once both are fixed upstream.
-hdf5-metno-src = "=0.10.2"
+polars = { version = "0.55.2", default-features = false, features = ["polars-io"] }
+polars-io = { version = "0.55.2", default-features = false, features = ["csv"] }
 serde_json = "1.0.140"
 tracing = "0.1.41"
